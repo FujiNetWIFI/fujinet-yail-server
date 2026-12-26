@@ -258,7 +258,7 @@ class ClientSession:
             if self.gen_config.set_model(value):
                 self.send_text(f"OpenAI model set to {value}")
             else:
-                self.send_text("Invalid model. Use a dall-e, gpt or gemini model name", is_error=True)
+                self.send_text("Invalid model. Use a gpt-image or gemini model name", is_error=True)
         elif param == "size":
             if self.gen_config.set_size(value):
                 self.send_text(f"Image size set to {value}")
