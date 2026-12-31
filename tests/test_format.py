@@ -177,7 +177,7 @@ def test_search_showurl_gen_use_the_format(gen_config, files, monkeypatch):
     monkeypatch.setattr("yail.server.generate_image", lambda prompt, cfg, model=None: TEST_IMAGE)
     got = packets(run_session(b'format 160x192@2xwide2 gen some-model "a red rocket" next quit', gen_config))
     assert [(v, struct.unpack("<HHHHBB", b[INFO_BLOCK]), len(b[IMAGE_BLOCK])) for v, b in got] == \
-        [((1, 5, 0), (0, 0, 160, 192, 2, 0), 40 * 192)] * 2   # not numbered
+        [((1, 5, 0), (1, 1, 160, 192, 2, 0), 40 * 192)] * 2   # each by itself: 1 of 1
 
     monkeypatch.setattr("yail.server.fetch_image", lambda url=None, filepath=None: Image.open(TEST_IMAGE))
     got = packets(run_session(b"format 320x200@1 showurl http://example.invalid/a.png", gen_config))
@@ -205,6 +205,93 @@ def test_query(gen_config):
 
     assert lines(b"query")[0] == "YAIL 1.5"
     assert [line.split(";")[0] for line in lines(b"query methods")] == METHODS
-    assert {"search", "files", "format", "picture", "showurl"} <= set(lines(b"query commands"))
+    assert {"search", "format", "picture", "showurl"} <= set(lines(b"query commands"))
     assert lines(b"query nonsense") == []
     assert run_session(b"query\nquery nonsense\n", gen_config).endswith(b"\r\n\r\n\r\n")
+
+
+def test_query_leaves_the_next_command(gen_config):
+    assert run_session(b"query nonsense bogus-command", gen_config) == b"\r\nOK: ACK!\r\n"
+    got = run_session(b"query next", gen_config)           # a bare query, then "next"
+    assert got.startswith(b"YAIL 1.5\r\n") and got.endswith(b"\r\n\r\n" + run_session(b"next", gen_config))
+    assert b"width;" in run_session(b"query format quit", gen_config)   # always the query
+
+
+def test_query_commands_says_what_is_set_up(gen_config, files, monkeypatch):
+    def commands(filenames):
+        return run_session(b"query commands", gen_config, filenames).decode().split("\r\n")[:-2]
+
+    monkeypatch.setattr("yail.server.OPENAI_AVAILABLE", False)
+    monkeypatch.setattr("yail.server.GEMINI_AVAILABLE", False)
+    monkeypatch.setattr("yail.server.PYGAME_AVAILABLE", False)
+    assert not {"files", "gen", "gen-gemini", "video", "openai-config"} & set(commands([]))
+    monkeypatch.setattr("yail.server.OPENAI_AVAILABLE", True)
+    monkeypatch.setattr("yail.server.PYGAME_AVAILABLE", True)
+    got = set(commands(files))
+    assert {"files", "gen", "video", "search", "showurl"} <= got and "gen-gemini" not in got
+
+
+def test_a_single_picture_again_in_another_format(gen_config, monkeypatch):
+    """gen, showurl, video: "picture 1" sends the same picture again; nothing is made or fetched anew."""
+    made = []
+    monkeypatch.setattr("yail.server.generate_image", lambda prompt, cfg, model=None: made.append(1) or TEST_IMAGE)
+    got = packets(run_session(b'format 304x168@1 gen some-model "a red rocket"\nformat 168x304@1\npicture 1\n'
+                              b"picture 2\n", gen_config))
+    assert len(made) == 1
+    assert [sorted(b) for _, b in got] == [[IMAGE_BLOCK, INFO_BLOCK]] * 2 + [[ERROR_BLOCK]]
+    assert struct.unpack("<HHHH", got[1][1][INFO_BLOCK][:8]) == (1, 1, 168, 304)
+
+
+def test_format_after_a_search_starts_a_numbered_set(gen_config, files):
+    got = packets(run_session(b"gfx 16 files\nformat 320x200@1\nnext\nnext\npicture 3\n", gen_config, files[:5]))
+    assert [struct.unpack("<HH", b[INFO_BLOCK][:4])[1] for _, b in got[1:]] == [5, 5, 5]
+    assert struct.unpack("<H", got[3][1][INFO_BLOCK][:2])[0] == 3
+
+
+def test_more_pictures_than_two_bytes_count(gen_config, files):
+    many = (files[:5] * 14000)                             # 70000 names
+    got = packets(run_session(b"format 320x200@1 files next quit", gen_config, many))
+    assert [struct.unpack("<HH", b[INFO_BLOCK][:4])[1] for _, b in got] == [0xFFFF] * 2
+
+
+def split_session(pieces, gen_config, filenames=None):
+    """As run_session, but the request goes out in pieces, each in a send of its own."""
+    import socket, threading, time
+    from yail.config import ServerConfig
+    from yail.server import ClientSession
+    server_sock, client_sock = socket.socketpair()
+    session = ClientSession(server_sock, 1, ServerConfig(), gen_config, filenames or [])
+
+    def run():
+        try:
+            session.run()
+        except Exception:
+            pass
+        finally:
+            server_sock.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    for piece in pieces:
+        client_sock.sendall(piece)
+        time.sleep(0.15)
+    client_sock.shutdown(socket.SHUT_WR)
+    received = b""
+    client_sock.settimeout(10)
+    while chunk := client_sock.recv(65536):
+        received += chunk
+    client_sock.close()
+    thread.join(timeout=2)
+    return received
+
+
+def test_a_command_in_two_pieces(gen_config, files):
+    whole = run_session(b"format 16x8@1xnone\nfiles\npicture 1\nquit\n", gen_config, files[:1])
+    assert len(packets(whole)) == 2
+    for pieces in ([b"format 16x8@1xnone\nfil", b"es\npicture 1\nquit\n"],
+                   [b"format 16x8@1xnone\nfiles\npict", b"ure", b" 1\nquit\n"],
+                   [b"format 16x8@1xnone\r", b"\nfiles\r\npicture 1\r\n", b"quit\r\n"],
+                   [b"format 16x8@1xnone\nfiles\npicture 1"]):              # the end comes with the close
+        assert split_session(pieces, gen_config, files[:1]) == whole, pieces
+    # the old client: no line ends, every send is taken as it comes
+    assert split_session([b"gfx 4", b"files"], gen_config, files[:1]) == run_session(b"gfx 4 files", gen_config, files[:1])

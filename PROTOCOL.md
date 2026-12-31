@@ -31,6 +31,7 @@ Anything that looks like an HTTP request (`GET`, `POST`, `PUT`, `DELETE`,
 | `video` | Stream one webcam frame (camera optional on the server). |
 | `next` | Repeat the last mode: another search result / regeneration / file / frame. |
 | `openai-config [param] [value]` | Get or set generation config (`model`, `size`, `quality`, `style`, `system_prompt`). Replies in text. |
+| `format`, `picture`, `query` | Pictures in a form the client asks for: see the section of that name. |
 | `quit` | End the session. |
 
 Prompts/terms may be wrapped in double quotes; the quotes are not part of
@@ -108,6 +109,99 @@ Pixel values 0–3 select P0–P3, 4–7 select PF0–PF3, 8 selects BAK
 (GTIA decodes %10xx as background). The palette is sorted darkest
 first because GTIA renders the screen border in P0's color. Total
 packet: 8824 bytes.
+
+## Pictures in a form the client asks for (`format`, version 1.5)
+
+A client that is not an Atari with one of the fixed `gfx` modes says what
+it wants. Nothing here changes what a client gets that never sends
+`format`.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `format <W>x<H>@<BITS>[x<WORD>...]` | The form of every picture from now on, for this connection. No reply if it is accepted. If not: an error packet, and the form set before stays. |
+| `picture <K>` | Picture K of the current set again, in the form now set (another size, a quarter turn, going back). The picture sent last is not fetched again. |
+| `query [<WORD>]` | Text lines, then an empty line (see below). |
+
+After `format`:
+
+- `search` and `files` start a **numbered set** (at most 65535 pictures)
+  and send one of it. `next` sends another: each picture once, in a mixed
+  order, then all again in another order. Pictures that cannot be loaded
+  are left out.
+- `showurl`, `gen`, `gen-gemini` and `video` send a picture that is a set
+  by itself, number 1 of 1. `picture 1` sends it again in another form
+  without fetching or generating it anew. (`next` after `gen` generates a
+  new picture, as before.)
+- `gfx <mode>` goes back to the fixed modes and their packets.
+
+### The format
+
+`<W>x<H>@<BITS>` and then words, each with an `x` before it, in any order,
+in large or small letters. Examples: `320x200@1`, `320x200@4xAtkinson`,
+`320x200@8xpalette`, `304x168@1xAtkinsonxinvert`.
+
+- Width up to 640, height up to 480. A row must be whole bytes
+  (width × BITS divisible by 8).
+- BITS: 1, 2, 4 or 8 bits a dot. Without `palette` the dots are even
+  steps of grey, 0 = black.
+- A dither method: `FloydSteinberg` (used when none is named), `Atkinson`,
+  `JarvisJudiceNinke`, `Stucki`, `Burkes`, `Sierra`, `Bayer4`, `Bayer8`,
+  `none`.
+- `palette`: the dots are indexes into a palette of 2^BITS colours chosen
+  for this picture, which is sent before the picture. Methods with a
+  palette so far: `FloydSteinberg`, `none`.
+- `skip0` (with `palette`): index 0 is not used and is black in the
+  palette, as VBXE needs it.
+- `invert` (without `palette`): the greys the other way round, 0 = white.
+- `wide2`, `wide4`: a dot on the screen is 2 or 4 times as wide as high
+  (Atari Graphics 15 and Graphics 9); the picture keeps its shape.
+
+The whole picture is fitted in, as large as it goes, in the middle, black
+around it. See-through parts are laid on white.
+
+### Packet, version 1.5
+
+The framing of version 1.4, with the graphics mode byte 0:
+
+```
+01 05 00 00 <number of blocks>   then per block: <type> <u32 size, low byte first> <data>
+```
+
+| Block | Size | Contents |
+| --- | --- | --- |
+| `0x08` info | 10 | u16 number of this picture, u16 pictures in the set, u16 width, u16 height, u8 bits a dot, u8 1 if a palette block follows (all low byte first) |
+| `0x06` palette | 3 × 2^BITS | only with `palette`: red, green, blue for each index |
+| `0x07` image | W × BITS / 8 × H | rows from the top; in a byte the left dot is in the highest bits; each row starts on a new byte |
+
+A client should skip blocks whose type it does not know.
+Errors are the error packet below, with graphics mode 0.
+
+### `query`
+
+| Request | Lines of the reply |
+| --- | --- |
+| `query` | `YAIL 1.5`, then the words that can follow `query` |
+| `query commands` | the commands this server is set up for, one a line (`files` only with `--paths`, `gen` only with a generation package, `video` only with camera support) |
+| `query methods` | `<method>;grey` or `<method>;grey,palette`, one a line |
+| `query format` | `width;8;640`, `height;1;480`, `bits;1,2,4,8`, `words;palette,skip0,invert,wide2,wide4` |
+| `query <anything else>` | no lines |
+
+Every line ends with `\r\n`; an empty line ends the reply. The word after
+`query` belongs to it, unless that word is a command other than `format`
+(`query quit` is a bare `query`, then `quit`).
+
+A server from before 1.5 answers `query` with `OK: ACK!\r\n`: that is how
+a client knows one.
+
+### Line ends
+
+Commands may be sent one a line (`\n` or `\r\n`) instead of, or as well
+as, several in a row with spaces. A client that uses line ends must end
+every command with one: the server then waits for the end of a line that
+arrives in pieces. A request without any line end is taken as it comes, as
+the Atari client sends it.
 
 ## Error packet
 

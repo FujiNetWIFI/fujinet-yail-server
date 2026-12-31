@@ -15,9 +15,9 @@ from io import BytesIO
 import requests
 from PIL import Image
 
-from yail.camera import camera_available, capture_camera_image, init_camera
+from yail.camera import PYGAME_AVAILABLE, camera_available, capture_camera_image, init_camera
 from yail.config import ImageGenConfig, ServerConfig
-from yail.gen import generate_image
+from yail.gen import GEMINI_AVAILABLE, OPENAI_AVAILABLE, generate_image
 from yail.format import Format, FormatError, packet, parse_format, query
 from yail.imaging import convert_image_to_yail
 from yail.protocol import GRAPHICS_8, build_error_packet
@@ -32,6 +32,7 @@ DOWNLOAD_TIMEOUT = 5      # seconds
 IMAGE_URL_EXTS = [".jpg", ".jpeg", ".gif", ".png"]
 COMMANDS = ["search", "files", "showurl", "next", "picture", "format", "gfx", "query",
             "gen", "gen-gemini", "video", "openai-config", "quit"]
+MAX_PICTURES = 0xFFFF     # a set's numbers are sent in 2 bytes
 HTTP_METHODS = (b"GET", b"POST", b"PUT", b"DELETE", b"HEAD")
 HTTP_FORBIDDEN = (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n"
                   b"Content-Length: 11\r\n\r\nNot Allowed")
@@ -73,11 +74,14 @@ def fetch_image(url: str | None = None, filepath: str | None = None) -> Image.Im
 class Pictures:
     """The numbered pictures of a search or of the files, for a client that has asked for a format."""
 
-    def __init__(self, sources: list[str]):
-        self.sources = list(sources)
+    def __init__(self, sources: list[str], only: Image.Image | None = None):
+        self.sources = list(sources)[:MAX_PICTURES]
         self.bad: set[int] = set()
         self.order: list[int] = []
         self.last: tuple[int, Image.Image] | None = None  # asked for again, it is not fetched again
+        self.single = only is not None                    # one picture that is not from a search or the files
+        if self.single:
+            self.sources, self.last = ["(the last picture)"], (1, only)
 
     def next_number(self) -> int:
         """Each picture once, in any order, then again in another; 0: none left."""
@@ -140,6 +144,29 @@ class ClientSession:
             return packet(image, self.gfx_mode, number, count)
         return convert_image_to_yail(image, self.gfx_mode)
 
+    def send_single(self, image: Image.Image) -> None:
+        """A picture by itself (showurl, gen, video). After "format" it is picture 1 of 1, so that
+        "picture 1" can send it again in another format without fetching or generating it anew."""
+        if isinstance(self.gfx_mode, Format):
+            image.load()
+            self.pictures = Pictures([], only=image)
+            self.socket.sendall(self.encode(image, 1, 1))
+        else:
+            self.socket.sendall(self.encode(image))
+
+    def available_commands(self) -> list[str]:
+        """What this server is set up for: the answer to "query commands"."""
+        off = set()
+        if not self.filenames:
+            off.add("files")
+        if not GEMINI_AVAILABLE:
+            off.add("gen-gemini")
+        if not (GEMINI_AVAILABLE or OPENAI_AVAILABLE):
+            off |= {"gen", "openai-config"}
+        if not PYGAME_AVAILABLE:
+            off.add("video")
+        return [c for c in COMMANDS if c not in off]
+
     def stream_numbered(self, number: int = 0) -> None:
         """Send picture `number` of the set, or (0) the next one that can be loaded."""
         pictures, wanted = self.pictures, number
@@ -164,7 +191,7 @@ class ClientSession:
         """Convert one image source to YAI bytes and send it. True on success."""
         try:
             image = fetch_image(url=url, filepath=filepath)
-            self.socket.sendall(self.encode(image))
+            self.send_single(image)
             return True
         except (BrokenPipeError, ConnectionResetError):
             raise
@@ -221,7 +248,7 @@ class ClientSession:
         if frame is None:
             self.send_text("Failed to capture camera image", is_error=True)
             return
-        self.socket.sendall(self.encode(frame))
+        self.send_single(frame)
 
     # ----- command handlers --------------------------------------------
 
@@ -287,7 +314,9 @@ class ClientSession:
         return tokens[1:]
 
     def handle_next(self, tokens: list[str]) -> list[str]:
-        if isinstance(self.gfx_mode, Format) and self.pictures and self.client_mode in ("search", "files"):
+        if isinstance(self.gfx_mode, Format) and self.client_mode in ("search", "files"):
+            if not self.pictures or self.pictures.single:  # (the format came after the search)
+                self.pictures = Pictures(self.urls if self.client_mode == "search" else self.filenames)
             self.stream_numbered()
         elif self.client_mode == "search":
             self.stream_random_from_urls()
@@ -331,9 +360,13 @@ class ClientSession:
         return tokens[2:]
 
     def handle_query(self, tokens: list[str]) -> list[str]:
-        """query [WORD]: text lines, then an empty line."""
-        self.socket.sendall(query(tokens[1:2], COMMANDS))
-        return tokens[2:]
+        """query [WORD]: text lines, then an empty line. The next word is the query's own,
+        unless it is a command ("query quit"); "query format" is always the query."""
+        words = tokens[1:2]
+        if words and words[0] in COMMANDS and words[0] != "format":
+            words = []
+        self.socket.sendall(query(words, self.available_commands()))
+        return tokens[1 + len(words):]
 
     def handle_openai_config(self, tokens: list[str]) -> list[str]:
         tokens = tokens[1:]
@@ -388,13 +421,14 @@ class ClientSession:
         self.socket.settimeout(CLIENT_TIMEOUT)
         tokens: list[str] = []
         lines: list[str] = []  # whole lines that came together with the one before
+        held = b""             # the start of a line whose end has not come yet
 
         while not self.done:
             if not tokens and lines:
                 tokens = lines.pop(0).split(" ")
             elif not tokens:
                 request = self.socket.recv(1024)
-                if not request:
+                if not request and not held:
                     break
                 logger.info(f"{self.thread_id} Client request {request!r}")
 
@@ -403,12 +437,26 @@ class ClientSession:
                     self.socket.sendall(HTTP_FORBIDDEN)
                     break
 
+                # A client that ends its commands with a line end may have one cut in two on the way:
+                # what follows the last line end waits for its own. (The old client sends no line
+                # ends at all: its requests are taken as they come.)
+                closed = not request
+                waiting = bool(held)
+                request, held = held + request, b""
+                if not closed and (waiting or b"\n" in request) and len(request) < 4096 \
+                        and not request.endswith((b"\n", b"\r")):
+                    cut = request.rfind(b"\n") + 1
+                    request, held = request[:cut], request[cut:]
+                    if not request:
+                        continue
+
                 try:
                     r_string = request.decode("utf-8")
                 except UnicodeDecodeError:
                     logger.warning(f"{self.thread_id} Undecodable request, ignoring")
                     continue
-                first, *lines = re.split("[\r\n]+", r_string.rstrip(" \r\n"))
+                # (a line end left over from the request before is no command of its own)
+                first, *lines = re.split("[\r\n]+", r_string.rstrip(" \r\n").lstrip("\r\n"))
                 lines = [line.strip(" ") for line in lines if line.strip(" ")]
                 tokens = first.split(" ")
 

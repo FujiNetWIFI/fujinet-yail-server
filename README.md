@@ -19,6 +19,8 @@ The wire protocol is documented in [PROTOCOL.md](PROTOCOL.md).
 - **Webcam streaming**: optional, via pygame (`[camera]` extra)
 - **Multiple graphics modes**: Graphics 8 (320×220 dithered), Graphics 9
   (80×220, 16 luminances), and VBXE (320×240, 256 colors)
+- **Any picture form a client asks for**: `format 320x200@1xAtkinson` sets the
+  size, the bits a dot and the dither method; `query` tells what the server can do
 
 ## Installation
 
@@ -61,6 +63,10 @@ Commands the server accepts from clients (see PROTOCOL.md for details):
 - `video` — stream a webcam frame
 - `next` — repeat the previous operation (new result/frame/regeneration)
 - `gfx <mode>` — set the graphics mode (2 = Graphics 8, 4 = Graphics 9, 16 = VBXE)
+- `format <W>x<H>@<bits>[x<word>...]` — set the form of all following pictures
+  (for example `320x200@1`, `320x200@4xAtkinson`, `320x200@8xpalette`)
+- `picture <k>` — after `format`: picture k of the current set once more
+- `query [commands | methods | format]` — what this server can do, as text
 - `openai-config [param] [value]` — get/set generation settings
 - `quit` — end the session
 
