@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageOps
 
-from yail.protocol import IMAGE_BLOCK, INFO_BLOCK, PALETTE_BLOCK, VERSION_V15
+from yail.protocol import ADDRESS_BLOCK, IMAGE_BLOCK, INFO_BLOCK, PALETTE_BLOCK, VERSION_V15
 
 MAX_W, MAX_H = 640, 480
 
@@ -291,13 +291,27 @@ def convert(image, fmt):
     return pack(values, fmt.bits), b""
 
 
-def packet(image, fmt, number=0, count=0):
+MAX_ADDRESS = 250
+
+
+def address_bytes(address):
+    """A web address as it goes into a packet, or b"" if it is none, too long or not plain ASCII."""
+    if not address or not address.startswith(("http://", "https://")):
+        return b""
+    data = address.encode("utf-8")
+    return data if len(data) <= MAX_ADDRESS and all(0x20 <= c <= 0x7E for c in data) else b""
+
+
+def packet(image, fmt, number=0, count=0, address=None):
     """Version 1.5: as 1.4 (1, 4, 0, mode, blocks; a block: type, 4 bytes size, data), with an INFO block first:
     the picture's number and how many there are (0: not numbered), width, height (2 bytes each), bits (0: a screen
-    with rules of its own, the bytes as yail/modes.py says), 1 = a palette follows."""
+    with rules of its own, the bytes as yail/modes.py says), 1 = a palette follows. Before the picture, if `address`
+    is given and fit for it: an ADDRESS block, the web address the picture came from ("showurl" fetches it again)."""
     data, palette = convert(image, fmt)
     info = struct.pack("<HHHHBB", number, count, fmt.width, fmt.height, fmt.bits, bool(palette))
-    blocks = [(INFO_BLOCK, info)] + ([(PALETTE_BLOCK, palette)] if palette else []) + [(IMAGE_BLOCK, data)]
+    where = address_bytes(address)
+    blocks = ([(INFO_BLOCK, info)] + ([(PALETTE_BLOCK, palette)] if palette else [])
+              + ([(ADDRESS_BLOCK, where)] if where else []) + [(IMAGE_BLOCK, data)])
     return VERSION_V15 + bytes([0, len(blocks)]) + b"".join(struct.pack("<BI", t, len(b)) + b for t, b in blocks)
 
 

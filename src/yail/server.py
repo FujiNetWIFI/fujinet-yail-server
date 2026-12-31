@@ -75,14 +75,23 @@ def fetch_image(url: str | None = None, filepath: str | None = None) -> Image.Im
 class Pictures:
     """The numbered pictures of a search or of the files, for a client that has asked for a format."""
 
-    def __init__(self, sources: list[str], only: Image.Image | None = None):
+    def __init__(self, sources: list[str], only: Image.Image | None = None, web: bool = False,
+                 address: str | None = None):
         self.sources = list(sources)[:MAX_PICTURES]
         self.bad: set[int] = set()
         self.order: list[int] = []
         self.last: tuple[int, Image.Image] | None = None  # asked for again, it is not fetched again
         self.single = only is not None                    # one picture that is not from a search or the files
+        self.web = web                                    # found by a search: their addresses may be told
+        self.only_address = address                       # of a single picture asked for with "showurl"
         if self.single:
             self.sources, self.last = ["(the last picture)"], (1, only)
+
+    def address(self, number: int) -> str | None:
+        """The web address a client may fetch picture `number` from again (never a file's name)."""
+        if self.single:
+            return self.only_address
+        return self.sources[number - 1] if self.web else None
 
     def next_number(self) -> int:
         """Each picture once, in any order, then again in another; 0: none left."""
@@ -139,19 +148,19 @@ class ClientSession:
         except Exception as e:
             logger.error(f"{self.thread_id} Failed to send response to client: {e}")
 
-    def encode(self, image: Image.Image, number: int = 0, count: int = 0) -> bytes:
+    def encode(self, image: Image.Image, number: int = 0, count: int = 0, address: str | None = None) -> bytes:
         """The picture as the client wants it: a v1.5 packet after "format", else as "gfx" says."""
         if isinstance(self.gfx_mode, Format):
-            return packet(image, self.gfx_mode, number, count)
+            return packet(image, self.gfx_mode, number, count, address)
         return convert_image_to_yail(image, self.gfx_mode)
 
-    def send_single(self, image: Image.Image) -> None:
+    def send_single(self, image: Image.Image, address: str | None = None) -> None:
         """A picture by itself (showurl, gen, video). After "format" it is picture 1 of 1, so that
         "picture 1" can send it again in another format without fetching or generating it anew."""
         if isinstance(self.gfx_mode, Format):
             image.load()
-            self.pictures = Pictures([], only=image)
-            self.socket.sendall(self.encode(image, 1, 1))
+            self.pictures = Pictures([], only=image, address=address)
+            self.socket.sendall(self.encode(image, 1, 1, address))
         else:
             self.socket.sendall(self.encode(image))
 
@@ -176,7 +185,7 @@ class ClientSession:
             if not number:
                 break
             try:
-                data = self.encode(pictures.picture(number), number, len(pictures.sources))
+                data = self.encode(pictures.picture(number), number, len(pictures.sources), pictures.address(number))
             except Exception as e:
                 logger.warning(f"{self.thread_id} Problem with {pictures.sources[number - 1]}: {e}")
                 pictures.bad.add(number)
@@ -188,11 +197,11 @@ class ClientSession:
             return
         self.send_text("No images found", is_error=True)
 
-    def stream_image(self, url: str | None = None, filepath: str | None = None) -> bool:
+    def stream_image(self, url: str | None = None, filepath: str | None = None, tell: bool = False) -> bool:
         """Convert one image source to YAI bytes and send it. True on success."""
         try:
             image = fetch_image(url=url, filepath=filepath)
-            self.send_single(image)
+            self.send_single(image, url if tell else None)   # (told only for "showurl": not where a generated picture lies)
             return True
         except (BrokenPipeError, ConnectionResetError):
             raise
@@ -264,7 +273,7 @@ class ClientSession:
         logger.info(f"{self.thread_id} Received search '{prompt}'")
         self.urls = search_images(prompt)
         if isinstance(self.gfx_mode, Format):
-            self.pictures = Pictures(self.urls)
+            self.pictures = Pictures(self.urls, web=True)
             self.stream_numbered()
         else:
             self.pictures = None
@@ -300,7 +309,7 @@ class ClientSession:
         logger.info(f"{self.thread_id} Received showurl {url}")
         if not url.startswith("http"):
             self.send_text("Invalid URL", is_error=True)
-        elif not self.stream_image(url=url):
+        elif not self.stream_image(url=url, tell=True):
             self.send_text("Failed to load URL", is_error=True)
         return []
 
@@ -317,7 +326,8 @@ class ClientSession:
     def handle_next(self, tokens: list[str]) -> list[str]:
         if isinstance(self.gfx_mode, Format) and self.client_mode in ("search", "files"):
             if not self.pictures or self.pictures.single:  # (the format came after the search)
-                self.pictures = Pictures(self.urls if self.client_mode == "search" else self.filenames)
+                web = self.client_mode == "search"
+                self.pictures = Pictures(self.urls if web else self.filenames, web=web)
             self.stream_numbered()
         elif self.client_mode == "search":
             self.stream_random_from_urls()

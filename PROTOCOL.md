@@ -211,6 +211,7 @@ The framing of version 1.4, with the graphics mode byte 0:
 | --- | --- | --- |
 | `0x08` info | 10 | u16 number of this picture, u16 pictures in the set, u16 width, u16 height, u8 bits a dot, u8 1 if a palette block follows (all low byte first) |
 | `0x06` palette | 3 × 2^BITS | only with `palette`: red, green, blue for each index |
+| `0x09` address | up to 250 | only for a picture from `search` or `showurl`: the web address it was fetched from, plain ASCII without an end mark. `showurl <address>` fetches the same picture again, also on a new connection. Left out if the address is longer or not plain ASCII. Never sent for `files`, `gen` or `video` |
 | `0x07` image | W × BITS / 8 × H | rows from the top; in a byte the left dot is in the highest bits; each row starts on a new byte |
 
 A client should skip blocks whose type it does not know.

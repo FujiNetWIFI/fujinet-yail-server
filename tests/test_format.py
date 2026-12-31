@@ -7,7 +7,7 @@ from PIL import Image
 
 from test_server_commands import TEST_IMAGE, gen_config, run_session  # noqa: F401 (gen_config is a fixture)
 from yail.format import METHODS, FormatError, convert, dither, parse_format
-from yail.protocol import ERROR_BLOCK, IMAGE_BLOCK, INFO_BLOCK, PALETTE_BLOCK
+from yail.protocol import ADDRESS_BLOCK, ERROR_BLOCK, IMAGE_BLOCK, INFO_BLOCK, PALETTE_BLOCK
 
 
 def unpack(data, fmt):
@@ -332,3 +332,39 @@ def test_a_photo_taken_sideways_is_upright(gen_config, tmp_path):
     plain = str(tmp_path / "plain.jpg")
     stored.save(plain, quality=95)
     assert run_session(b"gfx 4 files quit", gen_config, [name]) == run_session(b"gfx 4 files quit", gen_config, [plain])
+
+
+def test_the_address_of_a_picture_from_the_web(gen_config, files, monkeypatch):
+    """search and showurl tell where the picture came from, before the picture; files, gen and video do not."""
+    long = "http://test.invalid/" + "a" * 240                                  # 260 bytes: too long
+    odd = "http://test.invalid/caf\u00e9.png"                                   # not plain ASCII
+    found = ["http://test.invalid/one.png?x=1&y=2", long, odd]
+    where = dict(zip(found, files))
+    monkeypatch.setattr("yail.server.search_images", lambda term, max_images=1000: found)
+    monkeypatch.setattr("yail.server.fetch_image",
+                        lambda url=None, filepath=None: Image.open(where.get(url, filepath or TEST_IMAGE)))
+    monkeypatch.setattr("yail.server.generate_image", lambda prompt, cfg, model=None: "http://test.invalid/generated.png")
+
+    def told(asks, filenames=None):
+        out = []
+        for _, blocks in packets(run_session(asks, gen_config, filenames)):
+            kinds = list(blocks)
+            if INFO_BLOCK not in blocks:                  # (a "gfx" picture)
+                continue
+            if ADDRESS_BLOCK in blocks:
+                assert kinds.index(ADDRESS_BLOCK) == kinds.index(IMAGE_BLOCK) - 1 and kinds[0] == INFO_BLOCK
+            out.append((struct.unpack("<H", blocks[INFO_BLOCK][:2])[0], blocks.get(ADDRESS_BLOCK)))
+        return out
+
+    one = found[0].encode()
+    got = told(b'format 320x200@8xpalette search "x"\nnext\nnext\npicture 1\n')
+    assert sorted(got[:3], key=lambda g: g[0]) == [(1, one), (2, None), (3, None)] and got[3] == (1, one)
+    got = told(b"gfx 16 search x\nformat 320x200@1\nnext\npicture 1\n")               # a set begun after the search
+    assert got[-1] == (1, one)
+    assert told(b"format 320x200@1 showurl " + one + b"\nformat 200x320@1\npicture 1\n") == [(1, one)] * 2
+    assert told(b"format 320x200@1 showurl " + long.encode()) == [(1, None)]
+    assert all(a is None for _, a in told(b"format 320x200@1 files\nnext\npicture 1\n", files[:2]))
+    assert told(b'format 320x200@1 gen some-model "a rocket"\npicture 1\n') == [(1, None)] * 2
+    monkeypatch.setattr("yail.server.camera_available", lambda: True)
+    monkeypatch.setattr("yail.server.capture_camera_image", lambda: Image.open(TEST_IMAGE))
+    assert told(b"format 320x200@1 video\npicture 1\n") == [(1, None)] * 2

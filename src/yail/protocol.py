@@ -30,6 +30,7 @@ XDL_BLOCK = 0x05
 PALETTE_BLOCK = 0x06
 IMAGE_BLOCK = 0x07
 INFO_BLOCK = 0x08    # v1.5: what the picture is (see yail/format.py)
+ADDRESS_BLOCK = 0x09  # v1.5: the web address a picture was fetched from
 ERROR_BLOCK = 0xFF
 
 VERSION_V11 = bytes([1, 1, 0])
