@@ -18,6 +18,7 @@ from PIL import Image
 from yail.camera import camera_available, capture_camera_image, init_camera
 from yail.config import ImageGenConfig, ServerConfig
 from yail.gen import generate_image
+from yail.format import Format, FormatError, packet, parse_format, query
 from yail.imaging import convert_image_to_yail
 from yail.protocol import GRAPHICS_8, build_error_packet
 from yail.search import search_images
@@ -29,6 +30,8 @@ MAX_STREAM_RETRIES = 10   # attempts before giving up on a source list
 CLIENT_TIMEOUT = 300      # seconds
 DOWNLOAD_TIMEOUT = 5      # seconds
 IMAGE_URL_EXTS = [".jpg", ".jpeg", ".gif", ".png"]
+COMMANDS = ["search", "files", "showurl", "next", "picture", "format", "gfx", "query",
+            "gen", "gen-gemini", "video", "openai-config", "quit"]
 HTTP_METHODS = (b"GET", b"POST", b"PUT", b"DELETE", b"HEAD")
 HTTP_FORBIDDEN = (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n"
                   b"Content-Length: 11\r\n\r\nNot Allowed")
@@ -67,6 +70,35 @@ def fetch_image(url: str | None = None, filepath: str | None = None) -> Image.Im
     return Image.open(filepath)
 
 
+class Pictures:
+    """The numbered pictures of a search or of the files, for a client that has asked for a format."""
+
+    def __init__(self, sources: list[str]):
+        self.sources = list(sources)
+        self.bad: set[int] = set()
+        self.order: list[int] = []
+        self.last: tuple[int, Image.Image] | None = None  # asked for again, it is not fetched again
+
+    def next_number(self) -> int:
+        """Each picture once, in any order, then again in another; 0: none left."""
+        good = [n for n in range(1, len(self.sources) + 1) if n not in self.bad]
+        self.order = [n for n in self.order if n not in self.bad]
+        if not self.order and good:
+            self.order = random.sample(good, len(good))
+            if len(good) > 1 and self.last and self.order[-1] == self.last[0]:
+                self.order.reverse()  # (not the same one twice in a row)
+        return self.order.pop() if self.order else 0
+
+    def picture(self, number: int) -> Image.Image:
+        if not self.last or self.last[0] != number:
+            source = self.sources[number - 1]
+            is_url = source.startswith(("http://", "https://"))
+            image = fetch_image(url=source) if is_url else fetch_image(filepath=source)
+            image.load()
+            self.last = (number, image)
+        return self.last[1]
+
+
 class ClientSession:
     """State and command handling for a single client connection."""
 
@@ -79,7 +111,8 @@ class ClientSession:
         self.gen_config = gen_config
         self.filenames = filenames
 
-        self.gfx_mode = GRAPHICS_8
+        self.gfx_mode: int | Format = GRAPHICS_8  # a Format once the client has sent "format"
+        self.pictures: Pictures | None = None     # numbered, for search and files after "format"
         self.client_mode: str | None = None
         self.last_prompt: str | None = None
         self.last_model: str | None = None
@@ -92,7 +125,8 @@ class ClientSession:
         """Send a text (OK:) or binary error-packet response to the client."""
         try:
             if is_error:
-                self.socket.sendall(build_error_packet(message.encode("utf-8"), self.gfx_mode))
+                mode = 0 if isinstance(self.gfx_mode, Format) else self.gfx_mode
+                self.socket.sendall(build_error_packet(message.encode("utf-8"), mode))
                 logger.warning(f"{self.thread_id} Sent error to client: {message}")
             else:
                 self.socket.sendall(f"OK: {message}\r\n".encode("utf-8"))
@@ -100,11 +134,37 @@ class ClientSession:
         except Exception as e:
             logger.error(f"{self.thread_id} Failed to send response to client: {e}")
 
+    def encode(self, image: Image.Image, number: int = 0, count: int = 0) -> bytes:
+        """The picture as the client wants it: a v1.5 packet after "format", else as "gfx" says."""
+        if isinstance(self.gfx_mode, Format):
+            return packet(image, self.gfx_mode, number, count)
+        return convert_image_to_yail(image, self.gfx_mode)
+
+    def stream_numbered(self, number: int = 0) -> None:
+        """Send picture `number` of the set, or (0) the next one that can be loaded."""
+        pictures, wanted = self.pictures, number
+        for _ in range(MAX_STREAM_RETRIES):
+            number = wanted or pictures.next_number()
+            if not number:
+                break
+            try:
+                data = self.encode(pictures.picture(number), number, len(pictures.sources))
+            except Exception as e:
+                logger.warning(f"{self.thread_id} Problem with {pictures.sources[number - 1]}: {e}")
+                pictures.bad.add(number)
+                if wanted:
+                    self.send_text("The picture cannot be loaded", is_error=True)
+                    return
+                continue
+            self.socket.sendall(data)
+            return
+        self.send_text("No images found", is_error=True)
+
     def stream_image(self, url: str | None = None, filepath: str | None = None) -> bool:
         """Convert one image source to YAI bytes and send it. True on success."""
         try:
             image = fetch_image(url=url, filepath=filepath)
-            self.socket.sendall(convert_image_to_yail(image, self.gfx_mode))
+            self.socket.sendall(self.encode(image))
             return True
         except (BrokenPipeError, ConnectionResetError):
             raise
@@ -161,7 +221,7 @@ class ClientSession:
         if frame is None:
             self.send_text("Failed to capture camera image", is_error=True)
             return
-        self.socket.sendall(convert_image_to_yail(frame, self.gfx_mode))
+        self.socket.sendall(self.encode(frame))
 
     # ----- command handlers --------------------------------------------
 
@@ -175,7 +235,12 @@ class ClientSession:
         prompt, rest = take_phrase(tokens[1:])
         logger.info(f"{self.thread_id} Received search '{prompt}'")
         self.urls = search_images(prompt)
-        self.stream_random_from_urls()
+        if isinstance(self.gfx_mode, Format):
+            self.pictures = Pictures(self.urls)
+            self.stream_numbered()
+        else:
+            self.pictures = None
+            self.stream_random_from_urls()
         return rest
 
     def handle_generate(self, tokens: list[str]) -> list[str]:
@@ -213,11 +278,18 @@ class ClientSession:
 
     def handle_files(self, tokens: list[str]) -> list[str]:
         self.client_mode = "files"
-        self.stream_random_from_files()
+        if isinstance(self.gfx_mode, Format):
+            self.pictures = Pictures(self.filenames)
+            self.stream_numbered()
+        else:
+            self.pictures = None
+            self.stream_random_from_files()
         return tokens[1:]
 
     def handle_next(self, tokens: list[str]) -> list[str]:
-        if self.client_mode == "search":
+        if isinstance(self.gfx_mode, Format) and self.pictures and self.client_mode in ("search", "files"):
+            self.stream_numbered()
+        elif self.client_mode == "search":
             self.stream_random_from_urls()
         elif self.client_mode == "video":
             self.stream_camera_frame()
@@ -237,6 +309,30 @@ class ClientSession:
         except (IndexError, ValueError):
             self.send_text("Usage: gfx <mode>", is_error=True)
             return []
+        return tokens[2:]
+
+    def handle_format(self, tokens: list[str]) -> list[str]:
+        """format WxH@BITS[xWORD...]: no answer if it is right; if not, an error, and the one before stays."""
+        try:
+            self.gfx_mode = parse_format(tokens[1] if len(tokens) > 1 else "")
+            logger.info(f"{self.thread_id} Format set to {self.gfx_mode}")
+        except FormatError as e:
+            self.send_text(str(e), is_error=True)
+        return tokens[2:]
+
+    def handle_picture(self, tokens: list[str]) -> list[str]:
+        """picture K: picture K of the set once more, in the format now set."""
+        text = tokens[1] if len(tokens) > 1 else ""
+        if (not isinstance(self.gfx_mode, Format) or not self.pictures or not text.isdigit()
+                or not 1 <= int(text) <= len(self.pictures.sources)):
+            self.send_text("There is no such picture", is_error=True)
+        else:
+            self.stream_numbered(int(text))
+        return tokens[2:]
+
+    def handle_query(self, tokens: list[str]) -> list[str]:
+        """query [WORD]: text lines, then an empty line."""
+        self.socket.sendall(query(tokens[1:2], COMMANDS))
         return tokens[2:]
 
     def handle_openai_config(self, tokens: list[str]) -> list[str]:
@@ -291,9 +387,12 @@ class ClientSession:
     def run(self) -> None:
         self.socket.settimeout(CLIENT_TIMEOUT)
         tokens: list[str] = []
+        lines: list[str] = []  # whole lines that came together with the one before
 
         while not self.done:
-            if not tokens:
+            if not tokens and lines:
+                tokens = lines.pop(0).split(" ")
+            elif not tokens:
                 request = self.socket.recv(1024)
                 if not request:
                     break
@@ -309,12 +408,20 @@ class ClientSession:
                 except UnicodeDecodeError:
                     logger.warning(f"{self.thread_id} Undecodable request, ignoring")
                     continue
-                tokens = r_string.rstrip(" \r\n").split(" ")
+                first, *lines = re.split("[\r\n]+", r_string.rstrip(" \r\n"))
+                lines = [line.strip(" ") for line in lines if line.strip(" ")]
+                tokens = first.split(" ")
 
             logger.debug(f"{self.thread_id} Tokens {tokens}")
             command = tokens[0]
 
-            if command == "video":
+            if command == "format":
+                tokens = self.handle_format(tokens)
+            elif command == "picture":
+                tokens = self.handle_picture(tokens)
+            elif command == "query":
+                tokens = self.handle_query(tokens)
+            elif command == "video":
                 tokens = self.handle_video(tokens)
             elif command == "search":
                 tokens = self.handle_search(tokens)
