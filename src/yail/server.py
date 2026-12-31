@@ -20,6 +20,7 @@ from yail.config import ImageGenConfig, ServerConfig
 from yail.gen import GEMINI_AVAILABLE, OPENAI_AVAILABLE, generate_image
 from yail.format import Format, FormatError, packet, parse_format, query
 from yail.imaging import convert_image_to_yail
+from yail.modes import MACHINES
 from yail.protocol import GRAPHICS_8, build_error_packet
 from yail.search import search_images
 
@@ -365,6 +366,8 @@ class ClientSession:
         words = tokens[1:2]
         if words and words[0] in COMMANDS and words[0] != "format":
             words = []
+        if words == ["modes"] and len(tokens) > 2 and tokens[2].lower() in MACHINES:
+            words = tokens[1:3]                           # query modes atari
         self.socket.sendall(query(words, self.available_commands()))
         return tokens[1 + len(words):]
 

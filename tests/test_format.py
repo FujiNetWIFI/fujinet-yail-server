@@ -316,3 +316,19 @@ def test_a_command_in_two_pieces(gen_config, files):
         assert split_session(pieces, gen_config, files[:1]) == whole, pieces
     # the old client: no line ends, every send is taken as it comes
     assert split_session([b"gfx 4", b"files"], gen_config, files[:1]) == run_session(b"gfx 4 files", gen_config, files[:1])
+
+
+def test_a_photo_taken_sideways_is_upright(gen_config, tmp_path):
+    """A JPEG that says "turn me" (EXIF orientation 6) is turned, for format; gfx stays as it was."""
+    stored = Image.new("L", (64, 32), 0)                  # stored lying: its left side is the top of the true picture
+    stored.paste(255, (0, 0, 32, 32))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    name = str(tmp_path / "sideways.jpg")
+    stored.save(name, exif=exif, quality=95)
+    f = parse_format("32x64@1xnone")
+    upright = unpack(convert(Image.open(name), f)[0], f)
+    assert upright[:28].all() and not upright[36:].any()  # white above, black below
+    plain = str(tmp_path / "plain.jpg")
+    stored.save(plain, quality=95)
+    assert run_session(b"gfx 4 files quit", gen_config, [name]) == run_session(b"gfx 4 files quit", gen_config, [plain])

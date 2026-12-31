@@ -65,8 +65,10 @@ Commands the server accepts from clients (see PROTOCOL.md for details):
 - `gfx <mode>` — set the graphics mode (2 = Graphics 8, 4 = Graphics 9, 16 = VBXE)
 - `format <W>x<H>@<bits>[x<word>...]` — set the form of all following pictures
   (for example `320x200@1`, `320x200@4xAtkinson`, `320x200@8xpalette`)
+- `format <name>[x<method>]` — a machine's own screen: `atari-gr8`, `-gr9`, `-gr10`, `-gr15`,
+  `-vbxe`, `c64-hires`, `apple2-hgr`, `-dhgr`, `-dhgr-mono` (the byte layouts of FujiNet's converter)
 - `picture <k>` — after `format`: picture k of the current set once more
-- `query [commands | methods | format]` — what this server can do, as text
+- `query [commands | methods | format | modes]` — what this server can do, as text
 - `openai-config [param] [value]` — get/set generation settings
 - `quit` — end the session
 

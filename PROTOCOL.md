@@ -165,6 +165,40 @@ in large or small letters. Examples: `320x200@1`, `320x200@4xAtkinson`,
 The whole picture is fitted in, as large as it goes, in the middle, black
 around it. See-through parts are laid on white.
 
+### Machine modes: `format <NAME>[x<METHOD>]`
+
+For screens with rules of their own. The names and the layout of the bytes
+are those of FujiNet's own picture converter (fujinet-firmware,
+`lib/image`), so a client can take a picture from either. The dots are not
+the same as FujiNet's: the picture is read, fitted and dithered by this
+server. Examples: `format c64-hires`, `format apple2-hgrxAtkinson`.
+
+| Name | Screen | Bytes of the image block |
+| --- | --- | --- |
+| `atari-gr8` | 320 × 192, black and white | 7680: 1 bit a dot, 1 = white |
+| `atari-gr9` | 80 × 192, the Atari's 16 greys | 7680: 4 bits a dot, the luminance |
+| `atari-gr10` | 80 × 192, 9 colours | 9 colour register values, the darkest first, then 7680: 4 bits a dot, 0 to 8 |
+| `atari-gr15` | 160 × 192, 4 colours | 4 colour register values, the darkest first, then 7680: 2 bits a dot |
+| `atari-vbxe` | 320 × 192, 256 colours | 768: red, green, blue of each colour as 7 bits in bits 7 to 1, then 61440: a byte a dot |
+| `c64-hires` | 320 × 200, two colours in each cell of 8 × 8 | 8000 bitmap (cell after cell, 8 bytes each), then 1000 screen RAM: high nibble the colour of a 1, low nibble of a 0 |
+| `apple2-hgr` | 280 × 192, black and white | 8192: the page for $2000; 7 dots a byte, the left one in bit 0, bit 7 clear |
+| `apple2-dhgr` | 140 × 192, 16 colours | 16384: the aux page, then the main page; a dot of colour is 4 dots |
+| `apple2-dhgr-mono` | 560 × 192, black and white | 16384: the aux page, then the main page |
+
+- In the packed Atari modes the left dot is in the highest bits, as with
+  the other formats. Atari colour registers are always even.
+- Every dither method works; FloydSteinberg when none is named. No other
+  word (`palette`, `invert` ...) and no size goes with a name.
+- The whole picture is fitted in with black around it, counting the shape
+  of the machine's dots, and its contrast is stretched first (the darkest
+  and the lightest hundredth go to black and white), as FujiNet does.
+- In the packet the info block has the screen's width and height and
+  **0 bits a dot**: that says "a machine's own layout". There is no
+  palette block; registers and colour bytes are part of the image block.
+- Different from FujiNet: its converter cuts a picture to fill the screen
+  by default, knows FloydSteinberg and none only, and has more machines
+  (MSX, ZX Spectrum, CoCo, CGA, VGA), which this server does not have yet.
+
 ### Packet, version 1.5
 
 The framing of version 1.4, with the graphics mode byte 0:
@@ -189,6 +223,7 @@ Errors are the error packet below, with graphics mode 0.
 | `query` | `YAIL 1.5`, then the words that can follow `query` |
 | `query commands` | the commands this server is set up for, one a line (`files` only with `--paths`, `gen` only with a generation package, `video` only with camera support) |
 | `query methods` | `<method>;grey,palette`, one a line: what the method works with |
+| `query modes [atari \| c64 \| apple2]` | `<name>;<width>;<height>;<bytes>`, one a line: the machine modes, all or one machine's |
 | `query format` | `width;8;640`, `height;1;480`, `bits;1,2,4,8`, `words;palette,skip0,invert,wide2,wide4` |
 | `query <anything else>` | no lines |
 
