@@ -136,6 +136,10 @@ After `format`:
   new picture, as before.)
 - `gfx <mode>` goes back to the fixed modes and their packets.
 
+The format, the set and its numbers belong to one connection. After a
+lost connection a client sends `format` and its search again; the numbers
+from before mean nothing.
+
 ### The format
 
 `<W>x<H>@<BITS>` and then words, each with an `x` before it, in any order,
@@ -150,8 +154,8 @@ in large or small letters. Examples: `320x200@1`, `320x200@4xAtkinson`,
   `JarvisJudiceNinke`, `Stucki`, `Burkes`, `Sierra`, `Bayer4`, `Bayer8`,
   `none`.
 - `palette`: the dots are indexes into a palette of 2^BITS colours chosen
-  for this picture, which is sent before the picture. Methods with a
-  palette so far: `FloydSteinberg`, `none`.
+  for this picture, which is sent before the picture. Every method works
+  with a palette.
 - `skip0` (with `palette`): index 0 is not used and is black in the
   palette, as VBXE needs it.
 - `invert` (without `palette`): the greys the other way round, 0 = white.
@@ -184,7 +188,7 @@ Errors are the error packet below, with graphics mode 0.
 | --- | --- |
 | `query` | `YAIL 1.5`, then the words that can follow `query` |
 | `query commands` | the commands this server is set up for, one a line (`files` only with `--paths`, `gen` only with a generation package, `video` only with camera support) |
-| `query methods` | `<method>;grey` or `<method>;grey,palette`, one a line |
+| `query methods` | `<method>;grey,palette`, one a line: what the method works with |
 | `query format` | `width;8;640`, `height;1;480`, `bits;1,2,4,8`, `words;palette,skip0,invert,wide2,wide4` |
 | `query <anything else>` | no lines |
 

@@ -37,7 +37,7 @@ def test_words():
 
 @pytest.mark.parametrize("bad", [
     "", "320x200", "320x200@", "320x200@3", "320x200@256xpalette", "0x200@1", "641x200@8", "320x481@1",
-    "321x200@1", "320x200@1xBlah", "320x200@1xBurkesxSierra", "320x200@8xpalettexAtkinson",
+    "321x200@1", "320x200@1xBlah", "320x200@1xBurkesxSierra",
     "320x200@8xpalettexinvert", "320x200@1xskip0", "-8x200@1", "99999x1@1"])
 def test_wrong_words(bad):
     with pytest.raises(FormatError):
@@ -100,6 +100,27 @@ def test_palette(words, low):
     rgb = np.frombuffer(palette, np.uint8).reshape(-1, 3)[index].astype(int)
     assert abs(rgb - np.asarray(im, int)).max() < 9
     assert not low or palette[:3] == b"\0\0\0"
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_colour_is_kept_with_a_palette(method, bits):
+    """Each part of a picture of colour ramps has about the colour it had (the corners lie outside
+    what a small palette can mix: hence the wide limits)."""
+    x, y = np.meshgrid(np.linspace(0, 255, 160), np.linspace(0, 255, 96))
+    rgb = np.stack([x, y, 255 - x], 2).astype(np.uint8)
+    f = parse_format("160x96@%dxpalettex%s" % (bits, method))
+    data, palette = convert(Image.fromarray(rgb), f)
+    assert (len(data), len(palette)) == (f.image_bytes, 3 << bits)
+    index = unpack(data, f)
+    got = np.frombuffer(palette, np.uint8).reshape(-1, 3)[index].astype(float)
+    if method == "none" and bits < 8:
+        return
+    limit = {2: 70, 4: 40, 8: 12}[bits] * (2 if method in ("Atkinson", "none", "Bayer4", "Bayer8") else 1)
+    for top in range(0, 96, 32):
+        for left in range(0, 160, 32):
+            part = (slice(top, top + 32), slice(left, left + 32))
+            assert abs(got[part].mean((0, 1)) - rgb[part].mean((0, 1))).max() < limit, (top, left)
 
 
 # ----- through a session -----------------------------------------------------

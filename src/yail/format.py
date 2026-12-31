@@ -35,7 +35,7 @@ DIFFUSION = {
 }
 ORDERED = {"Bayer4": 4, "Bayer8": 8}
 METHODS = [*DIFFUSION, *ORDERED, "none"]
-PALETTE_METHODS = ["FloydSteinberg", "none"]
+PALETTE_METHODS = list(METHODS)                           # (the methods that work with "palette": now all)
 _NAMES = {m.lower(): m for m in METHODS}
 
 
@@ -152,6 +152,64 @@ def dither(grey, levels, method):
     return out
 
 
+def _nearest(colours):
+    """For every colour, in steps of 8 (32 x 32 x 32), the index of the nearest of `colours`."""
+    steps = np.arange(32) * 8 + 4
+    cube = np.stack(np.meshgrid(steps, steps, steps, indexing="ij"), -1).reshape(-1, 3).astype(np.int32)
+    best = np.full(len(cube), 1 << 30, np.int64)
+    index = np.zeros(len(cube), np.uint8)
+    for i, colour in enumerate(colours.astype(np.int32)):
+        distance = ((cube - colour) ** 2 * (3, 4, 2)).sum(1)   # (the eye: green most, blue least)
+        closer = distance < best
+        best[closer], index[closer] = distance[closer], i
+    return index
+
+
+def dither_colours(rgb, colours, method):
+    """rgb: rows of dots of 3 values 0-255; colours: the palette -> rows of indexes into it"""
+    h, w, _ = rgb.shape
+    table = _nearest(colours)
+
+    def look_up(values):                                  # rows of dots -> rows of indexes
+        v = np.clip(values, 0, 255).astype(np.int32) >> 3
+        return table[(v[..., 0] << 10) | (v[..., 1] << 5) | v[..., 2]]
+
+    if method in ORDERED:
+        n = ORDERED[method]
+        spread = 128 / max(2, len(colours)) ** (1 / 3)    # about half the distance between two colours
+        limit = np.tile(_bayer(n), (h // n + 1, w // n + 1))[:h, :w] - 0.5
+        return look_up(rgb + limit[..., None] * spread)
+    divisor, parts = DIFFUSION[method]
+    parts = [(dx, dy, part / divisor) for dx, dy, part in parts]
+    pad = 2
+    palette = [tuple(float(v) for v in c) for c in colours]
+    lookup = table.tolist()
+    # one list for each colour part and row, with room at the sides and below
+    rows = [[[0.0] * (w + 2 * pad) for _ in range(h + pad)] for _ in range(3)]
+    for c in range(3):
+        for y in range(h):
+            rows[c][y][pad:pad + w] = rgb[y, :, c].tolist()
+    out = np.empty((h, w), np.uint8)
+    red, green, blue = rows
+    for y in range(h):
+        near = [(red[y + dy], green[y + dy], blue[y + dy], dx, part) for dx, dy, part in parts]
+        r_row, g_row, b_row, line = red[y], green[y], blue[y], []
+        for x in range(pad, pad + w):
+            r, g, b = r_row[x], g_row[x], b_row[x]
+            k = lookup[((0 if r < 0 else 255 if r > 255 else int(r)) >> 3 << 10)
+                       | ((0 if g < 0 else 255 if g > 255 else int(g)) >> 3 << 5)
+                       | ((0 if b < 0 else 255 if b > 255 else int(b)) >> 3)]
+            line.append(k)
+            pr, pg, pb = palette[k]
+            er, eg, eb = r - pr, g - pg, b - pb
+            for rr, gg, bb, dx, part in near:
+                rr[x + dx] += er * part
+                gg[x + dx] += eg * part
+                bb[x + dx] += eb * part
+        out[y] = line
+    return out
+
+
 def pack(values, bits):
     if bits == 8:
         return values.astype(np.uint8).tobytes()
@@ -170,12 +228,16 @@ def convert(image, fmt):
         n = 1 << fmt.bits
         small = _fit(image, fmt, "RGB")
         best = small.quantize(n - fmt.skip0, method=Image.MEDIANCUT)
+        found = bytes(best.getpalette() or [])[:3 * (n - fmt.skip0)]
         if fmt.method == "none":
-            done = small.quantize(palette=best, dither=Image.Dither.NONE)
+            done = np.array(small.quantize(palette=best, dither=Image.Dither.NONE))
+        elif fmt.method == "FloydSteinberg":
+            done = np.array(small.quantize(palette=best, dither=Image.Dither.FLOYDSTEINBERG))
         else:
-            done = small.quantize(palette=best, dither=Image.Dither.FLOYDSTEINBERG)
-        colours = bytes(3 * fmt.skip0) + bytes(best.getpalette() or [])[:3 * (n - fmt.skip0)]
-        return pack(np.array(done) + fmt.skip0, fmt.bits), colours.ljust(3 * n, b"\0")
+            done = dither_colours(np.asarray(small, dtype=np.float64), np.frombuffer(found, np.uint8).reshape(-1, 3),
+                                  fmt.method)
+        colours = bytes(3 * fmt.skip0) + found
+        return pack(done + fmt.skip0, fmt.bits), colours.ljust(3 * n, b"\0")
     grey = np.asarray(_fit(image, fmt, "L"), dtype=np.float64)
     values = dither(grey, 1 << fmt.bits, fmt.method)
     if fmt.invert:
