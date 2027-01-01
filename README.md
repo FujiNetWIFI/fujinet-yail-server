@@ -12,13 +12,15 @@ The wire protocol is documented in [PROTOCOL.md](PROTOCOL.md).
 ## Features
 
 - **Image search**: `search` finds images via the DDGS metasearch package
-- **AI image generation**: OpenAI (`gpt-image-1`, `dall-e-3`, `dall-e-2`) and
+- **AI image generation**: OpenAI (`gpt-image-2` by default, `gpt-image-1`) and
   Google Gemini (`gemini-2.5-flash-image` and other image-capable models)
 - **Local image streaming**: serve a directory of images with `--paths`
 - **Direct URLs**: `showurl` streams a specific image URL
 - **Webcam streaming**: optional, via pygame (`[camera]` extra)
 - **Multiple graphics modes**: Graphics 8 (320×220 dithered), Graphics 9
   (80×220, 16 luminances), and VBXE (320×240, 256 colors)
+- **Any picture form a client asks for**: `format 320x200@1xAtkinson` sets the
+  size, the bits a dot and the dither method; `query` tells what the server can do
 
 ## Installation
 
@@ -41,7 +43,7 @@ yail-server --paths /path/to/images --loglevel INFO
 yail-server --paths test_images --port 5556
 
 # Image generation with OpenAI
-yail-server --openai-api-key sk-... --gen-model gpt-image-1
+yail-server --gen-model gpt-image-2   # reads OPENAI_API_KEY from .env
 
 # Image generation with Google Gemini (requires GEMINI_API_KEY)
 yail-server --gen-model gemini
@@ -61,6 +63,12 @@ Commands the server accepts from clients (see PROTOCOL.md for details):
 - `video` — stream a webcam frame
 - `next` — repeat the previous operation (new result/frame/regeneration)
 - `gfx <mode>` — set the graphics mode (2 = Graphics 8, 4 = Graphics 9, 16 = VBXE)
+- `format <W>x<H>@<bits>[x<word>...]` — set the form of all following pictures
+  (for example `320x200@1`, `320x200@4xAtkinson`, `320x200@8xpalette`)
+- `format <name>[x<method>]` — a machine's own screen: `atari-gr8`, `-gr9`, `-gr10`, `-gr15`,
+  `-vbxe`, `c64-hires`, `apple2-hgr`, `-dhgr`, `-dhgr-mono` (the byte layouts of FujiNet's converter)
+- `picture <k>` — after `format`: picture k of the current set once more
+- `query [commands | methods | format | modes]` — what this server can do, as text
 - `openai-config [param] [value]` — get/set generation settings
 - `quit` — end the session
 
@@ -75,19 +83,19 @@ Copy `deployment/env.example` to `.env` in the working directory (or pass
 ```bash
 OPENAI_API_KEY=your_openai_api_key_here
 GEMINI_API_KEY=your_gemini_api_key_here_if_needed
-GEN_MODEL=dall-e-3        # gpt-image-1, dall-e-3, dall-e-2, gemini, ...
-OPENAI_SIZE=1024x1024
-OPENAI_QUALITY=standard   # dall-e-3: standard|hd; gpt-image-1: low|medium|high|auto
-OPENAI_STYLE=vivid        # dall-e-3 only: vivid|natural
+GEN_MODEL=gpt-image-2     # gpt-image-2, gpt-image-1, gemini, ...
+OPENAI_SIZE=1024x1024     # 1024x1024, 1536x1024, 1024x1536, auto
+OPENAI_QUALITY=medium     # low|medium|high|auto
 ```
 
 ### API keys
 
-- OpenAI models (`gpt-image-1`, `dall-e-*`): [OpenAI API keys](https://platform.openai.com/api-keys)
+- OpenAI models (`gpt-image-*`): [OpenAI API keys](https://platform.openai.com/api-keys)
 - Gemini models: [Google AI Studio](https://aistudio.google.com/)
 
-Model routing is automatic: names starting with `dall-e-` or `gpt-` use the
-OpenAI API; names containing `gemini` use the Google Gemini API (`gemini`
+Model routing is automatic: names starting with `gpt-` use the OpenAI API
+(`dall-e-*` names, which OpenAI has retired, are mapped to `gpt-image-2` so
+older clients keep working); names containing `gemini` use the Google Gemini API (`gemini`
 alone selects `gemini-2.5-flash-image`).
 
 ## Deployment

@@ -84,10 +84,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Path to an env file (default: ./.env, then legacy ./server/env)")
     parser.add_argument("--openai-api-key", default=None, help="OpenAI API key")
     parser.add_argument("--gen-model", default=None,
-                        help="Image generation model (e.g. gpt-image-1, dall-e-3, gemini)")
+                        help="Image generation model (e.g. gpt-image-2, gpt-image-1, gemini)")
     parser.add_argument("--openai-size", default=None, help="Image size for generation")
     parser.add_argument("--openai-quality", default=None, help="Image quality for generation")
-    parser.add_argument("--openai-style", default=None, help="Image style (dall-e-3 only)")
+    parser.add_argument("--openai-style", default=None, help="Image style (ignored by gpt-image models; kept for compatibility)")
     return parser
 
 
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Environment:")
     logger.info(f"  OPENAI_API_KEY: {'set' if os.environ.get('OPENAI_API_KEY') else 'not set'}")
     logger.info(f"  GEMINI_API_KEY: {'set' if os.environ.get('GEMINI_API_KEY') else 'not set'}")
-    logger.info(f"  GEN_MODEL: {os.environ.get('GEN_MODEL', 'not set (default dall-e-3)')}")
+    logger.info(f"  GEN_MODEL: {os.environ.get('GEN_MODEL', f'not set (default {ImageGenConfig.DEFAULT_MODEL})')}")
 
     gen_config = ImageGenConfig()
     if args.openai_api_key:

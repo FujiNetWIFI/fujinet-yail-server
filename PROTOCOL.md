@@ -31,6 +31,7 @@ Anything that looks like an HTTP request (`GET`, `POST`, `PUT`, `DELETE`,
 | `video` | Stream one webcam frame (camera optional on the server). |
 | `next` | Repeat the last mode: another search result / regeneration / file / frame. |
 | `openai-config [param] [value]` | Get or set generation config (`model`, `size`, `quality`, `style`, `system_prompt`). Replies in text. |
+| `format`, `picture`, `query` | Pictures in a form the client asks for: see the section of that name. |
 | `quit` | End the session. |
 
 Prompts/terms may be wrapped in double quotes; the quotes are not part of
@@ -108,6 +109,139 @@ Pixel values 0–3 select P0–P3, 4–7 select PF0–PF3, 8 selects BAK
 (GTIA decodes %10xx as background). The palette is sorted darkest
 first because GTIA renders the screen border in P0's color. Total
 packet: 8824 bytes.
+
+## Pictures in a form the client asks for (`format`, version 1.5)
+
+A client that is not an Atari with one of the fixed `gfx` modes says what
+it wants. Nothing here changes what a client gets that never sends
+`format`.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `format <W>x<H>@<BITS>[x<WORD>...]` | The form of every picture from now on, for this connection. No reply if it is accepted. If not: an error packet, and the form set before stays. |
+| `picture <K>` | Picture K of the current set again, in the form now set (another size, a quarter turn, going back). The picture sent last is not fetched again. |
+| `query [<WORD>]` | Text lines, then an empty line (see below). |
+
+After `format`:
+
+- `search` and `files` start a **numbered set** (at most 65535 pictures)
+  and send one of it. `next` sends another: each picture once, in a mixed
+  order, then all again in another order. Pictures that cannot be loaded
+  are left out.
+- `showurl`, `gen`, `gen-gemini` and `video` send a picture that is a set
+  by itself, number 1 of 1. `picture 1` sends it again in another form
+  without fetching or generating it anew. (`next` after `gen` generates a
+  new picture, as before.)
+- `gfx <mode>` goes back to the fixed modes and their packets.
+
+The format, the set and its numbers belong to one connection. After a
+lost connection a client sends `format` and its search again; the numbers
+from before mean nothing.
+
+### The format
+
+`<W>x<H>@<BITS>` and then words, each with an `x` before it, in any order,
+in large or small letters. Examples: `320x200@1`, `320x200@4xAtkinson`,
+`320x200@8xpalette`, `304x168@1xAtkinsonxinvert`.
+
+- Width up to 640, height up to 480. A row must be whole bytes
+  (width × BITS divisible by 8).
+- BITS: 1, 2, 4 or 8 bits a dot. Without `palette` the dots are even
+  steps of grey, 0 = black.
+- A dither method: `FloydSteinberg` (used when none is named), `Atkinson`,
+  `JarvisJudiceNinke`, `Stucki`, `Burkes`, `Sierra`, `Bayer4`, `Bayer8`,
+  `none`.
+- `palette`: the dots are indexes into a palette of 2^BITS colours chosen
+  for this picture, which is sent before the picture. Every method works
+  with a palette.
+- `skip0` (with `palette`): index 0 is not used and is black in the
+  palette, as VBXE needs it.
+- `invert` (without `palette`): the greys the other way round, 0 = white.
+- `wide2`, `wide4`: a dot on the screen is 2 or 4 times as wide as high
+  (Atari Graphics 15 and Graphics 9); the picture keeps its shape.
+
+The whole picture is fitted in, as large as it goes, in the middle, black
+around it. See-through parts are laid on white.
+
+### Machine modes: `format <NAME>[x<METHOD>]`
+
+For screens with rules of their own. The names and the layout of the bytes
+are those of FujiNet's own picture converter (fujinet-firmware,
+`lib/image`), so a client can take a picture from either. The dots are not
+the same as FujiNet's: the picture is read, fitted and dithered by this
+server. Examples: `format c64-hires`, `format apple2-hgrxAtkinson`.
+
+| Name | Screen | Bytes of the image block |
+| --- | --- | --- |
+| `atari-gr8` | 320 × 192, black and white | 7680: 1 bit a dot, 1 = white |
+| `atari-gr9` | 80 × 192, the Atari's 16 greys | 7680: 4 bits a dot, the luminance |
+| `atari-gr10` | 80 × 192, 9 colours | 9 colour register values, the darkest first, then 7680: 4 bits a dot, 0 to 8 |
+| `atari-gr15` | 160 × 192, 4 colours | 4 colour register values, the darkest first, then 7680: 2 bits a dot |
+| `atari-vbxe` | 320 × 192, 256 colours | 768: red, green, blue of each colour as 7 bits in bits 7 to 1, then 61440: a byte a dot |
+| `c64-hires` | 320 × 200, two colours in each cell of 8 × 8 | 8000 bitmap (cell after cell, 8 bytes each), then 1000 screen RAM: high nibble the colour of a 1, low nibble of a 0 |
+| `apple2-hgr` | 280 × 192, black and white | 8192: the page for $2000; 7 dots a byte, the left one in bit 0, bit 7 clear |
+| `apple2-dhgr` | 140 × 192, 16 colours | 16384: the aux page, then the main page; a dot of colour is 4 dots |
+| `apple2-dhgr-mono` | 560 × 192, black and white | 16384: the aux page, then the main page |
+
+- In the packed Atari modes the left dot is in the highest bits, as with
+  the other formats. Atari colour registers are always even.
+- Every dither method works; FloydSteinberg when none is named. No other
+  word (`palette`, `invert` ...) and no size goes with a name.
+- The whole picture is fitted in with black around it, counting the shape
+  of the machine's dots, and its contrast is stretched first (the darkest
+  and the lightest hundredth go to black and white), as FujiNet does.
+- In the packet the info block has the screen's width and height and
+  **0 bits a dot**: that says "a machine's own layout". There is no
+  palette block; registers and colour bytes are part of the image block.
+- Different from FujiNet: its converter cuts a picture to fill the screen
+  by default, knows FloydSteinberg and none only, and has more machines
+  (MSX, ZX Spectrum, CoCo, CGA, VGA), which this server does not have yet.
+
+### Packet, version 1.5
+
+The framing of version 1.4, with the graphics mode byte 0:
+
+```
+01 05 00 00 <number of blocks>   then per block: <type> <u32 size, low byte first> <data>
+```
+
+| Block | Size | Contents |
+| --- | --- | --- |
+| `0x08` info | 10 | u16 number of this picture, u16 pictures in the set, u16 width, u16 height, u8 bits a dot, u8 1 if a palette block follows (all low byte first) |
+| `0x06` palette | 3 × 2^BITS | only with `palette`: red, green, blue for each index |
+| `0x09` address | up to 250 | only for a picture from `search` or `showurl`: the web address it was fetched from, plain ASCII without an end mark. `showurl <address>` fetches the same picture again, also on a new connection. Left out if the address is longer or not plain ASCII. Never sent for `files`, `gen` or `video` |
+| `0x07` image | W × BITS / 8 × H | rows from the top; in a byte the left dot is in the highest bits; each row starts on a new byte |
+
+A client should skip blocks whose type it does not know.
+Errors are the error packet below, with graphics mode 0.
+
+### `query`
+
+| Request | Lines of the reply |
+| --- | --- |
+| `query` | `YAIL 1.5`, then the words that can follow `query` |
+| `query commands` | the commands this server is set up for, one a line (`files` only with `--paths`, `gen` only with a generation package, `video` only with camera support) |
+| `query methods` | `<method>;grey,palette`, one a line: what the method works with |
+| `query modes [atari \| c64 \| apple2]` | `<name>;<width>;<height>;<bytes>`, one a line: the machine modes, all or one machine's |
+| `query format` | `width;8;640`, `height;1;480`, `bits;1,2,4,8`, `words;palette,skip0,invert,wide2,wide4` |
+| `query <anything else>` | no lines |
+
+Every line ends with `\r\n`; an empty line ends the reply. The word after
+`query` belongs to it, unless that word is a command other than `format`
+(`query quit` is a bare `query`, then `quit`).
+
+A server from before 1.5 answers `query` with `OK: ACK!\r\n`: that is how
+a client knows one.
+
+### Line ends
+
+Commands may be sent one a line (`\n` or `\r\n`) instead of, or as well
+as, several in a row with spaces. A client that uses line ends must end
+every command with one: the server then waits for the end of a line that
+arrives in pieces. A request without any line end is taken as it comes, as
+the Atari client sends it.
 
 ## Error packet
 

@@ -29,24 +29,26 @@ class ImageGenConfig:
     OPENAI_MODEL_PREFIXES = ["dall-e-", "gpt-"]
     GEMINI_MODEL_PREFIXES = ["gemini"]
 
-    DEFAULT_MODEL = "dall-e-3"
+    # DALL-E 2/3 have been retired by OpenAI; the gpt-image models replace them.
+    # "dall-e-*" names are still accepted (older clients send them) and mapped
+    # to DEFAULT_MODEL.
+    RETIRED_OPENAI_PREFIXES = ["dall-e-"]
+    DEFAULT_MODEL = "gpt-image-2"
     DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-image"
     DEFAULT_SIZE = "1024x1024"
-    DEFAULT_QUALITY = "standard"
+    DEFAULT_QUALITY = "medium"
     DEFAULT_STYLE = "vivid"
 
-    # Per model family.  "style" only applies to dall-e-3.
-    VALID_SIZES = {
-        "dall-e-3": ["1024x1024", "1792x1024", "1024x1792"],
-        "dall-e-2": ["256x256", "512x512", "1024x1024"],
-        "gpt-image-1": ["1024x1024", "1536x1024", "1024x1536", "auto"],
-    }
-    VALID_QUALITIES = {
-        "dall-e-3": ["standard", "hd"],
-        "dall-e-2": ["standard"],
-        "gpt-image-1": ["low", "medium", "high", "auto"],
-    }
+    # gpt-image sizes and qualities.  Style is kept for config compatibility
+    # but the gpt-image models ignore it.
+    VALID_SIZES = ["1024x1024", "1536x1024", "1024x1536", "auto"]
+    VALID_QUALITIES = ["low", "medium", "high", "auto"]
     VALID_STYLES = ["vivid", "natural"]
+
+    # Legacy DALL-E values are still accepted and mapped onto gpt-image ones.
+    LEGACY_SIZE_MAP = {"1792x1024": "1536x1024", "1024x1792": "1024x1536",
+                       "256x256": "1024x1024", "512x512": "1024x1024"}
+    LEGACY_QUALITY_MAP = {"standard": "medium", "hd": "high"}
 
     def __init__(self) -> None:
         self.model = os.environ.get("GEN_MODEL", os.environ.get("OPENAI_MODEL", self.DEFAULT_MODEL))
@@ -73,28 +75,40 @@ class ImageGenConfig:
         if not self.is_valid_model(self.model):
             logger.warning(f"Unknown model format: {self.model}. Using default: {self.DEFAULT_MODEL}")
             self.model = self.DEFAULT_MODEL
-        if not self._size_valid(self.size):
+        self.model = self.resolve_model(self.model)
+
+        size = self.normalize_size(self.size)
+        if size is None:
             logger.warning(f"Invalid OPENAI_SIZE: {self.size}. Using default: {self.DEFAULT_SIZE}")
-            self.size = self.DEFAULT_SIZE
-        if not self._quality_valid(self.quality):
+            size = self.DEFAULT_SIZE
+        self.size = size
+
+        quality = self.normalize_quality(self.quality)
+        if quality is None:
             logger.warning(f"Invalid OPENAI_QUALITY: {self.quality}. Using default: {self.DEFAULT_QUALITY}")
-            self.quality = self.DEFAULT_QUALITY
+            quality = self.DEFAULT_QUALITY
+        self.quality = quality
+
         if self.style not in self.VALID_STYLES:
             logger.warning(f"Invalid OPENAI_STYLE: {self.style}. Using default: {self.DEFAULT_STYLE}")
             self.style = self.DEFAULT_STYLE
 
-    def _model_family(self, model: str | None = None) -> str:
-        model = (model or self.model).lower()
-        for family in self.VALID_SIZES:
-            if model.startswith(family):
-                return family
-        return "dall-e-3"
+    def resolve_model(self, model: str) -> str:
+        """Map a retired model name (dall-e-*) to DEFAULT_MODEL."""
+        if any(model.lower().startswith(p) for p in self.RETIRED_OPENAI_PREFIXES):
+            logger.warning(f"{model} has been retired by OpenAI. Using {self.DEFAULT_MODEL} instead.")
+            return self.DEFAULT_MODEL
+        return model
 
-    def _size_valid(self, size: str) -> bool:
-        return size in self.VALID_SIZES[self._model_family()]
+    def normalize_size(self, size: str) -> str | None:
+        """Return the gpt-image size for `size` (mapping legacy values), or None if invalid."""
+        size = self.LEGACY_SIZE_MAP.get(size, size)
+        return size if size in self.VALID_SIZES else None
 
-    def _quality_valid(self, quality: str) -> bool:
-        return quality in self.VALID_QUALITIES[self._model_family()]
+    def normalize_quality(self, quality: str) -> str | None:
+        """Return the gpt-image quality for `quality` (mapping legacy values), or None if invalid."""
+        quality = self.LEGACY_QUALITY_MAP.get(quality, quality)
+        return quality if quality in self.VALID_QUALITIES else None
 
     def is_valid_model(self, model: str) -> bool:
         if not model:
@@ -114,6 +128,7 @@ class ImageGenConfig:
         if model and model.lower() == "gemini":
             model = self.DEFAULT_GEMINI_MODEL
         if self.is_valid_model(model):
+            model = self.resolve_model(model)
             self.model = model
             logger.info(f"Model set to: {model}")
             return True
@@ -122,21 +137,21 @@ class ImageGenConfig:
         return False
 
     def set_size(self, size: str) -> bool:
-        if self._size_valid(size):
-            self.size = size
-            logger.info(f"Size set to: {size}")
+        normalized = self.normalize_size(size)
+        if normalized:
+            self.size = normalized
+            logger.info(f"Size set to: {normalized}")
             return True
-        logger.warning(f"Invalid size: {size}. Valid options for {self._model_family()}: "
-                       f"{', '.join(self.VALID_SIZES[self._model_family()])}")
+        logger.warning(f"Invalid size: {size}. Valid options are: {', '.join(self.VALID_SIZES)}")
         return False
 
     def set_quality(self, quality: str) -> bool:
-        if self._quality_valid(quality):
-            self.quality = quality
-            logger.info(f"Quality set to: {quality}")
+        normalized = self.normalize_quality(quality)
+        if normalized:
+            self.quality = normalized
+            logger.info(f"Quality set to: {normalized}")
             return True
-        logger.warning(f"Invalid quality: {quality}. Valid options for {self._model_family()}: "
-                       f"{', '.join(self.VALID_QUALITIES[self._model_family()])}")
+        logger.warning(f"Invalid quality: {quality}. Valid options are: {', '.join(self.VALID_QUALITIES)}")
         return False
 
     def set_style(self, style: str) -> bool:

@@ -29,10 +29,13 @@ DL_BLOCK = 0x04
 XDL_BLOCK = 0x05
 PALETTE_BLOCK = 0x06
 IMAGE_BLOCK = 0x07
+INFO_BLOCK = 0x08    # v1.5: what the picture is (see yail/format.py)
+ADDRESS_BLOCK = 0x09  # v1.5: the web address a picture was fetched from
 ERROR_BLOCK = 0xFF
 
 VERSION_V11 = bytes([1, 1, 0])
 VERSION_V14 = bytes([1, 4, 0])
+VERSION_V15 = bytes([1, 5, 0])  # pictures asked for with "format"
 
 
 def build_yai_packet(image_data: np.ndarray, gfx_mode: int) -> bytearray:
